@@ -93,13 +93,15 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                val parsedHost = try { Uri.parse(url).host ?: "" } catch (_: Exception) { "" }
-                if (parsedHost.isNotEmpty()) {
-                    currentLoadedIp = parsedHost
-                    isConnectedToMaster.set(true)
-                    isScanning.set(false)
-                    getSharedPreferences("tt_prefs", Context.MODE_PRIVATE)
-                        .edit().putString("last_ip", parsedHost).apply()
+                if (url != null && url.startsWith("http")) {
+                    val parsedHost = try { Uri.parse(url).host ?: "" } catch (_: Exception) { "" }
+                    if (parsedHost.isNotEmpty()) {
+                        currentLoadedIp = parsedHost
+                        isConnectedToMaster.set(true)
+                        isScanning.set(false)
+                        getSharedPreferences("tt_prefs", Context.MODE_PRIVATE)
+                            .edit().putString("last_ip", parsedHost).apply()
+                    }
                 }
             }
 
@@ -126,6 +128,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         startElectionListener()
+        startMasterHealthWatchdog()
         startContinuousDiscovery("Searching for Active Master PC...")
     }
 
@@ -144,9 +147,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleMasterSwitchover(statusText: String) {
+    private fun handleMasterSwitchover(statusText: String, delayMs: Long = 3000L) {
         val now = System.currentTimeMillis()
-        if (now - lastElectionTriggerMs < 2000L && isScanning.get()) return
+        if (now - lastElectionTriggerMs < 2500L && isScanning.get()) return
         lastElectionTriggerMs = now
 
         isConnectedToMaster.set(false)
@@ -154,7 +157,33 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("tt_prefs", Context.MODE_PRIVATE)
             .edit().remove("last_ip").apply()
 
-        startContinuousDiscovery(statusText, initialDelayMs = 1500L)
+        startContinuousDiscovery(statusText, initialDelayMs = delayMs)
+    }
+
+    private fun startMasterHealthWatchdog() {
+        thread(start = true, isDaemon = true, name = "TT_Master_Watchdog") {
+            var failCount = 0
+            while (isActivityAlive.get()) {
+                try {
+                    Thread.sleep(2500L)
+                    val targetIp = currentLoadedIp
+                    if (isConnectedToMaster.get() && targetIp.isNotEmpty() && !isScanning.get()) {
+                        if (isPort8888Open(targetIp, 800)) {
+                            failCount = 0
+                        } else {
+                            failCount++
+                            if (failCount >= 2) {
+                                failCount = 0
+                                handleMasterSwitchover("Master PC went offline. Finding new Master...", 3000L)
+                            }
+                        }
+                    } else {
+                        failCount = 0
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun startElectionListener() {
